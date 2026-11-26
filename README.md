@@ -35,6 +35,26 @@ For a different input/output location:
 python -m src.pipeline --input data/raw/orders.csv --db data/marketplace.sqlite --output reports
 ```
 
+## Check a CSV before importing
+
+Use the standalone [CSV checker](tools/check_csv.py) to find blank or duplicate headers and rows with the wrong number of fields. It reads UTF-8 CSV files, including files with a UTF-8 BOM, and requires only Python.
+
+From the repository root, run this example in a Bash or Zsh shell:
+
+```bash
+sample_csv=$(mktemp)
+printf '%s\n' 'order_id,amount_jpy' '1001,1200' '1002' > "$sample_csv"
+python3 tools/check_csv.py "$sample_csv"
+rm "$sample_csv"
+```
+
+```text
+Line 3: expected 2 fields, found 1.
+Checked 2 data rows. Found 1 structural issues.
+```
+
+For your own file, run `python3 tools/check_csv.py path/to/file.csv`. Add `--delimiter ';'` for semicolon-separated files. The checker exits with `0` for a clean file, `1` for header or row-width problems, and `2` for usage, read, or parsing errors.
+
 ## Workflow
 
 1. Generate a reproducible, fictional six-month order snapshot.
