@@ -59,6 +59,25 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(connection.execute('SELECT COUNT(*) FROM orders').fetchone()[0], 100)
             self.assertEqual(connection.execute('PRAGMA foreign_key_check').fetchall(), [])
 
+    def test_incremental_overlap_and_replay(self):
+        self.write([self.order(), self.order('O2')])
+        run(self.source, self.db, self.output)
+        self.write([self.order('O2', buyer='Ignored', price='9999'), self.order('O3', price='500')])
+        overlap = run(self.source, self.db, self.output, incremental=True)
+        self.assertEqual(overlap['quality']['accepted_rows'], 1)
+        with (self.output / 'rejected_rows.csv').open() as audit:
+            self.assertEqual([(r['source_line'], r['reason']) for r in csv.DictReader(audit)],
+                             [('2', 'duplicate_order_id')])
+        replay = run(self.source, self.db, self.output, incremental=True)
+        self.assertEqual(replay['quality']['accepted_rows'], 0)
+        self.assertEqual(replay['quality']['rejection_reasons'], {'duplicate_order_id': 2})
+        self.assertEqual(overlap['completed_value_yen'], 2500)
+        self.assertEqual(replay['completed_value_yen'], 2500)
+        with sqlite3.connect(self.db) as connection:
+            self.assertEqual(connection.execute('SELECT order_id, price_yen FROM orders ORDER BY order_id').fetchall(),
+                             [('O1', 1000), ('O2', 1000), ('O3', 500)])
+            self.assertEqual(connection.execute('SELECT buyer_id FROM buyers').fetchall(), [('B1',)])
+
     def test_seeded_quality_audit(self):
         generate(self.source)
         summary = run(self.source, self.db, self.output)

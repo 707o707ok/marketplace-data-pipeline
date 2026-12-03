@@ -1,4 +1,4 @@
-"""Validate a CSV snapshot, rebuild SQLite tables, and export reproducible metrics."""
+"""Validate a CSV snapshot, load SQLite tables, and export reproducible metrics."""
 import argparse
 import csv
 import html
@@ -14,9 +14,9 @@ FIELDS = ['order_id', 'buyer_id', 'category', 'order_date', 'price_yen', 'status
 STATUSES = {'completed', 'cancelled', 'refunded'}
 
 
-def read_orders(path: Path):
+def read_orders(path: Path, existing_ids=()):
     """Return accepted records and audit rows; first valid occurrence wins per ID."""
-    accepted, rejected, seen = [], [], set()
+    accepted, rejected, seen = [], [], set(existing_ids)
     with path.open(newline='', encoding='utf-8-sig') as stream:
         reader = csv.DictReader(stream)
         if reader.fieldnames != FIELDS:
@@ -88,19 +88,22 @@ def make_chart(path: Path, monthly):
     path.write_text('\n'.join(parts) + '\n', encoding='utf-8')
 
 
-def run(input_path: Path, db_path: Path, output: Path):
-    # Validate before touching the database. A malformed CSV leaves the previous database intact.
-    accepted, rejected = read_orders(input_path)
+def run(input_path: Path, db_path: Path, output: Path, *, incremental=False):
     output.mkdir(parents=True, exist_ok=True)
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(db_path)
     connection.row_factory = sqlite3.Row
     try:
-        connection.executescript((ROOT / 'sql/schema.sql').read_text(encoding='utf-8'))
+        connection.execute('PRAGMA foreign_keys = ON')
+        schema = (ROOT / 'sql/schema.sql').read_text(encoding='utf-8')
         with connection:
-            connection.executemany('INSERT INTO buyers VALUES (?)',
+            reset = '' if incremental else 'DROP TABLE IF EXISTS orders; DROP TABLE IF EXISTS buyers; DROP TABLE IF EXISTS categories;'
+            connection.executescript('BEGIN IMMEDIATE;\n' + reset + '\n' + schema)
+            existing_ids = (row[0] for row in connection.execute('SELECT order_id FROM orders'))
+            accepted, rejected = read_orders(input_path, existing_ids)
+            connection.executemany('INSERT INTO buyers VALUES (?) ON CONFLICT(buyer_id) DO NOTHING',
                                    [(value,) for value in sorted({r['buyer_id'] for r in accepted})])
-            connection.executemany('INSERT INTO categories VALUES (?)',
+            connection.executemany('INSERT INTO categories VALUES (?) ON CONFLICT(category) DO NOTHING',
                                    [(value,) for value in sorted({r['category'] for r in accepted})])
             connection.executemany('INSERT INTO orders VALUES (?,?,?,?,?,?)',
                                    [tuple(r[f] for f in FIELDS) for r in accepted])
@@ -136,13 +139,14 @@ def run(input_path: Path, db_path: Path, output: Path):
     (output / 'summary.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
     make_chart(output / 'monthly_completed_value.svg', monthly)
     reason_table = '\n'.join(f'| {reason} | {count} |' for reason, count in quality['rejection_reasons'].items()) or '| None | 0 |'
+    scope = 'Quality counts cover this input batch. Sales and buyer metrics cover all stored orders.\n\n' if incremental else ''
     report = f'''# Pipeline output
 
 **Synthetic data only. These are generated examples, not results about Mercari or a real business.**
 
 ![Monthly completed merchandise value](monthly_completed_value.svg)
 
-| Check / metric | Value |
+{scope}| Check / metric | Value |
 | --- | ---: |
 | Source rows | {quality['source_rows']:,} |
 | Accepted rows | {quality['accepted_rows']:,} |
@@ -176,5 +180,6 @@ if __name__ == '__main__':
     parser.add_argument('--input', type=Path, default=ROOT / 'data/raw/orders.csv')
     parser.add_argument('--db', type=Path, default=ROOT / 'data/marketplace.sqlite')
     parser.add_argument('--output', type=Path, default=ROOT / 'reports')
+    parser.add_argument('--incremental', action='store_true', help='Keep stored orders and import only new order IDs.')
     args = parser.parse_args()
-    print(json.dumps(run(args.input, args.db, args.output), indent=2))
+    print(json.dumps(run(args.input, args.db, args.output, incremental=args.incremental), indent=2))

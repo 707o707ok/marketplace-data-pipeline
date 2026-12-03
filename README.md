@@ -64,7 +64,13 @@ For your own file, run `python3 tools/check_csv.py path/to/file.csv`. Add `--del
 5. Rebuild the local SQLite schema and load validated records.
 6. Execute SQL and export CSV, JSON, Markdown, and an SVG chart.
 
-The pipeline rebuilds tables from a complete snapshot on each run. Rerunning the same snapshot does not append duplicate orders. This is **not** an incremental or production-atomic ingestion design.
+By default each input replaces the previous snapshot. To keep earlier orders when a later CSV covers only part of the same period, use the same database and add `--incremental`:
+
+```bash
+python -m src.pipeline --incremental --input path/to/next-batch.csv --db data/marketplace.sqlite --output reports
+```
+
+An existing order keeps its original values, even if the incoming price or status differs. Each valid row with an existing ID appears in the current batch’s rejection audit as `duplicate_order_id`. New IDs are imported. The quality counts describe this batch, while the SQL metrics and chart cover all orders in the database.
 
 ## Metric definitions
 
@@ -102,7 +108,7 @@ All money values use integer JPY. No platform fees, shipping, partial refunds, c
 
 **What is not measured?** The synthetic generation process has no real business signal. Differences in the charts cannot justify business recommendations. There is no acquisition attribution, cohort retention, or causal analysis.
 
-**Operational gaps:** schema reset and table loading are not one atomic swap; a database failure mid-rebuild may require a rerun. No incremental loads, orchestrator, deployment, monitoring service, or performance benchmarks are claimed.
+**Operational gaps:** report files are written after the database transaction commits. An interrupted export can leave an incomplete report directory.
 
 ## Possible next steps
 
